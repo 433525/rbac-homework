@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .database import get_connection, init_db, verify_password
+from .database import db_session, init_db, verify_password
 from .schemas import (
     DepartmentCreate,
     DepartmentUpdate,
@@ -78,7 +78,7 @@ def health() -> dict:
 
 @app.post("/api/auth/login")
 def login(payload: LoginRequest) -> dict:
-    with get_connection() as connection:
+    with db_session() as connection:
         user = connection.execute(
             "SELECT id, username, password_hash, is_active FROM users WHERE username = ?",
             (payload.username,),

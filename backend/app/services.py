@@ -1,6 +1,6 @@
 import sqlite3
 
-from .database import get_connection, hash_password, utc_now
+from .database import db_session, hash_password, utc_now
 from .security import get_user_roles_and_permissions
 
 
@@ -9,7 +9,7 @@ def row_dict(row: sqlite3.Row | None) -> dict | None:
 
 
 def department_tree() -> list[dict]:
-    with get_connection() as connection:
+    with db_session() as connection:
         rows = [
             dict(row)
             for row in connection.execute(
@@ -39,7 +39,7 @@ def department_tree() -> list[dict]:
 
 
 def all_departments() -> list[dict]:
-    with get_connection() as connection:
+    with db_session() as connection:
         return [
             dict(row)
             for row in connection.execute(
@@ -56,7 +56,7 @@ def all_departments() -> list[dict]:
 
 
 def create_department(data: dict) -> dict:
-    with get_connection() as connection:
+    with db_session() as connection:
         if data["parent_id"] is not None and not connection.execute(
             "SELECT 1 FROM departments WHERE id = ?", (data["parent_id"],)
         ).fetchone():
@@ -74,7 +74,7 @@ def create_department(data: dict) -> dict:
 
 
 def update_department(department_id: int, data: dict) -> dict:
-    with get_connection() as connection:
+    with db_session() as connection:
         cursor = connection.execute(
             "UPDATE departments SET name = ?, leader = ? WHERE id = ?",
             (data["name"], data["leader"], department_id),
@@ -94,7 +94,7 @@ def update_department(department_id: int, data: dict) -> dict:
 
 
 def delete_department(department_id: int) -> None:
-    with get_connection() as connection:
+    with db_session() as connection:
         department = connection.execute(
             "SELECT id FROM departments WHERE id = ?", (department_id,)
         ).fetchone()
@@ -112,7 +112,9 @@ def delete_department(department_id: int) -> None:
 
 
 def user_list() -> list[dict]:
-    with get_connection() as connection:
+    with db_session() as connection:
+        # Read both tables from the same snapshot while assignments can change.
+        connection.execute("BEGIN")
         rows = connection.execute(
             """
             SELECT u.id, u.username, u.full_name, u.email, u.department_id,
@@ -121,17 +123,22 @@ def user_list() -> list[dict]:
             LEFT JOIN departments d ON d.id = u.department_id
             ORDER BY u.id
             """
-        ).fetchall()
-        result = []
-        for row in rows:
-            user = dict(row)
-            user["roles"], _ = get_user_roles_and_permissions(user["id"])
-            result.append(user)
-        return result
+        )
+        users = {row["id"]: dict(row, roles=[]) for row in rows}
+        for row in connection.execute(
+            """
+            SELECT ur.user_id, r.id, r.name, r.description
+            FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+            ORDER BY ur.user_id, ur.role_id
+            """
+        ):
+            role = dict(row)
+            users[role.pop("user_id")]["roles"].append(role)
+        return list(users.values())
 
 
 def get_user(user_id: int) -> dict | None:
-    with get_connection() as connection:
+    with db_session() as connection:
         row = connection.execute(
             """
             SELECT u.id, u.username, u.full_name, u.email, u.department_id,
@@ -175,7 +182,7 @@ def replace_user_roles(connection: sqlite3.Connection, user_id: int, role_ids: l
 
 
 def create_user(data: dict) -> dict:
-    with get_connection() as connection:
+    with db_session() as connection:
         ensure_department(connection, data["department_id"])
         ensure_roles(connection, data["role_ids"])
         try:
@@ -201,7 +208,7 @@ def create_user(data: dict) -> dict:
 
 
 def update_user(user_id: int, data: dict) -> dict:
-    with get_connection() as connection:
+    with db_session() as connection:
         ensure_department(connection, data["department_id"])
         ensure_roles(connection, data["role_ids"])
         cursor = connection.execute(
@@ -225,42 +232,40 @@ def update_user(user_id: int, data: dict) -> dict:
 
 
 def delete_user(user_id: int) -> None:
-    with get_connection() as connection:
+    with db_session() as connection:
         cursor = connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
         if cursor.rowcount == 0:
             raise LookupError("用户不存在")
 
 
 def role_list() -> list[dict]:
-    with get_connection() as connection:
-        roles = [
-            dict(row)
-            for row in connection.execute(
-                "SELECT id, name, description FROM roles ORDER BY id"
-            ).fetchall()
-        ]
-        for role in roles:
-            role["user_count"] = connection.execute(
-                "SELECT COUNT(*) AS count FROM user_roles WHERE role_id = ?",
-                (role["id"],),
-            ).fetchone()["count"]
-            role["permissions"] = [
-                dict(row)
-                for row in connection.execute(
-                    """
-                    SELECT p.id, p.code, p.name, p.resource, p.action
-                    FROM permissions p
-                    JOIN role_permissions rp ON rp.permission_id = p.id
-                    WHERE rp.role_id = ? ORDER BY p.id
-                    """,
-                    (role["id"],),
-                ).fetchall()
-            ]
-        return roles
+    with db_session() as connection:
+        connection.execute("BEGIN")
+        rows = connection.execute(
+            """
+            SELECT r.id, r.name, r.description, COALESCE(c.user_count, 0) AS user_count
+            FROM roles r
+            LEFT JOIN (
+                SELECT role_id, COUNT(*) AS user_count FROM user_roles GROUP BY role_id
+            ) c ON c.role_id = r.id
+            ORDER BY r.id
+            """
+        )
+        roles = {row["id"]: dict(row, permissions=[]) for row in rows}
+        for row in connection.execute(
+            """
+            SELECT rp.role_id, p.id, p.code, p.name, p.resource, p.action
+            FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
+            ORDER BY rp.role_id, rp.permission_id
+            """
+        ):
+            permission = dict(row)
+            roles[permission.pop("role_id")]["permissions"].append(permission)
+        return list(roles.values())
 
 
 def create_role(data: dict) -> dict:
-    with get_connection() as connection:
+    with db_session() as connection:
         ensure_permissions(connection, data["permission_ids"])
         try:
             cursor = connection.execute(
@@ -274,7 +279,7 @@ def create_role(data: dict) -> dict:
 
 
 def update_role(role_id: int, data: dict) -> dict:
-    with get_connection() as connection:
+    with db_session() as connection:
         ensure_permissions(connection, data["permission_ids"])
         cursor = connection.execute(
             "UPDATE roles SET name = ?, description = ? WHERE id = ?",
@@ -309,7 +314,7 @@ def ensure_permissions(connection: sqlite3.Connection, permission_ids: list[int]
 
 
 def delete_role(role_id: int) -> None:
-    with get_connection() as connection:
+    with db_session() as connection:
         if not connection.execute(
             "SELECT 1 FROM roles WHERE id = ?", (role_id,)
         ).fetchone():
@@ -322,7 +327,7 @@ def delete_role(role_id: int) -> None:
 
 
 def permission_list() -> list[dict]:
-    with get_connection() as connection:
+    with db_session() as connection:
         return [
             dict(row)
             for row in connection.execute(
@@ -332,7 +337,7 @@ def permission_list() -> list[dict]:
 
 
 def dashboard() -> dict:
-    with get_connection() as connection:
+    with db_session() as connection:
         return {
             "users": connection.execute("SELECT COUNT(*) AS count FROM users").fetchone()["count"],
             "departments": connection.execute(

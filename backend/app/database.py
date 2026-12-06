@@ -1,5 +1,7 @@
 import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -20,12 +22,19 @@ def get_connection() -> sqlite3.Connection:
     return connection
 
 
+@contextmanager
+def db_session() -> Iterator[sqlite3.Connection]:
+    """Commit or roll back the transaction, then release the SQLite handle."""
+    with closing(get_connection()) as connection, connection:
+        yield connection
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
 def init_db() -> None:
-    with get_connection() as connection:
+    with db_session() as connection:
         connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS departments (
