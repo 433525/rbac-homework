@@ -6,7 +6,7 @@ import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from .database import get_connection
+from .database import db_session
 
 
 JWT_SECRET = os.getenv("RBAC_JWT_SECRET", "course-project-secret-change-me")
@@ -44,7 +44,7 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
-    with get_connection() as connection:
+    with db_session() as connection:
         user = connection.execute(
             "SELECT id, username, full_name, email, department_id, is_active FROM users WHERE id = ?",
             (user_id,),
@@ -56,7 +56,7 @@ def get_current_user(
 
 def require_permission(code: str) -> Callable:
     def dependency(current_user: dict = Depends(get_current_user)) -> dict:
-        with get_connection() as connection:
+        with db_session() as connection:
             allowed = connection.execute(
                 """
                 SELECT 1
@@ -76,7 +76,7 @@ def require_permission(code: str) -> Callable:
 
 
 def get_user_roles_and_permissions(user_id: int) -> tuple[list[dict], list[str]]:
-    with get_connection() as connection:
+    with db_session() as connection:
         roles = [
             dict(row)
             for row in connection.execute(
